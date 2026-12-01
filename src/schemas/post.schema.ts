@@ -15,6 +15,8 @@ export const listPostsQuerySchema = z.object({
 export const createPostSchema = z.object({
   title: titleSchema,
   content: contentSchema,
+  // Ausente vira post público. `PUT` não aceita o campo (strictObject de update).
+  premium: z.boolean().default(false),
 });
 
 export const updatePostSchema = z

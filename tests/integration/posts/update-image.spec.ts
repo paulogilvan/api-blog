@@ -68,6 +68,7 @@ describe('PUT /api/posts/:id/image', () => {
         id: post.id,
         title: post.title,
         content: post.content,
+        premium: false,
         imageUrl: expect.stringMatching(IMAGE_URL),
         createdAt: post.createdAt,
         author: { id: user.id, name: user.name },

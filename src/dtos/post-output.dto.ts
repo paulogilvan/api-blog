@@ -9,6 +9,7 @@ export type PostOutputDTO = {
   id: number;
   title: string;
   content: string;
+  premium: boolean;
   /** URL pública da imagem (`/uploads/posts/<uuid>.webp`) ou `null`. */
   imageUrl: string | null;
   /** ISO 8601 */
@@ -39,6 +40,7 @@ export function toPostOutputDTO(post: PostWithAuthorRecord): PostOutputDTO {
     id: post.id,
     title: post.title,
     content: post.content,
+    premium: post.premium,
     // O caminho interno em disco não sai na API, só a URL pública.
     imageUrl: toUploadUrl(post.imagePath),
     createdAt: post.createdAt.toISOString(),

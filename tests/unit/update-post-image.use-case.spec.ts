@@ -16,6 +16,7 @@ const storedPost: PostRecord & PostCountersRecord = {
   title: 'Title',
   content: 'Content',
   imagePath: 'posts/new.webp',
+  premium: false,
   createdAt: new Date('2026-01-01T00:00:00.000Z'),
   likesCount: 2,
   repliesCount: 1,
@@ -53,7 +54,11 @@ function setup(
   return { useCase, postRepository, imageProcessor, fileStorage };
 }
 
-const input = () => ({ postId: 10, image: Buffer.from('raw'), user: owner });
+const input = () => ({
+  postId: 10,
+  image: Buffer.from('raw'),
+  user: { ...owner, premium: true },
+});
 
 describe('UpdatePostImageUseCase', () => {
   afterEach(() => {

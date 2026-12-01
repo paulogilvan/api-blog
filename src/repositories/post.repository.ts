@@ -4,6 +4,7 @@ export type PostRecord = {
   title: string;
   content: string;
   imagePath: string | null;
+  premium: boolean;
   createdAt: Date;
 };
 
@@ -15,12 +16,17 @@ export type PostWithAuthorRecord = PostRecord &
 
 /** Abstração de persistência de posts: os use cases dependem só disto, nunca do ORM. */
 export interface PostRepository {
+  /**
+   * `includePremium` falso omite posts premium da página e do `total` (anônimo e usuário comum).
+   * Para esse consultante o post não existe — 403 revelaria o id.
+   */
   findMany(params: {
     limit: number;
     offset: number;
+    includePremium: boolean;
   }): Promise<{ rows: PostWithAuthorRecord[]; total: number }>;
-  findById(id: number): Promise<PostWithAuthorRecord | null>;
-  findAuthorId(id: number): Promise<number | null>;
+  findById(id: number, includePremium: boolean): Promise<PostWithAuthorRecord | null>;
+  findAuthorId(id: number, includePremium: boolean): Promise<number | null>;
   /**
    * Título do post e contato do autor, para a notificação de nova reply. É o único ponto que
    * lê o e-mail do autor de um post: ele nunca vai para os DTOs. `null` se o post não existe.
@@ -28,7 +34,12 @@ export interface PostRepository {
   findWithAuthorContact(
     id: number,
   ): Promise<{ title: string; author: { id: number; name: string; email: string } } | null>;
-  create(data: { title: string; content: string; authorId: number }): Promise<PostRecord>;
+  create(data: {
+    title: string;
+    content: string;
+    authorId: number;
+    premium: boolean;
+  }): Promise<PostRecord>;
   update(
     id: number,
     data: { title?: string; content?: string },

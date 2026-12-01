@@ -43,6 +43,7 @@ describe('POST /api/posts', () => {
         id: expect.any(Number),
         title: validPost.title,
         content: validPost.content,
+        premium: false,
         imageUrl: null,
         createdAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
         author: { id: user.id, name: author.name },
@@ -57,7 +58,7 @@ describe('POST /api/posts', () => {
       const response = await createPost(token, validPost);
 
       const [stored] = await db.select().from(posts).where(eq(posts.id, response.body.id));
-      expect(stored).toMatchObject({ ...validPost, authorId: user.id });
+      expect(stored).toMatchObject({ ...validPost, authorId: user.id, premium: false });
       expect(stored.createdAt.toISOString()).toBe(response.body.createdAt);
     });
 

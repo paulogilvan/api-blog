@@ -3,7 +3,11 @@ import type { UpdatePostInput } from '../../schemas/post.schema.ts';
 import type { UseCase } from '../use-case.ts';
 import { ensurePostOwnership, postNotFound, type PostAuthor } from './post-ownership.ts';
 
-export type UpdatePostUseCaseInput = { postId: number; data: UpdatePostInput; user: PostAuthor };
+export type UpdatePostUseCaseInput = {
+  postId: number;
+  data: UpdatePostInput;
+  user: PostAuthor & { premium: boolean };
+};
 
 export class UpdatePostUseCase implements UseCase<UpdatePostUseCaseInput, PostWithAuthorRecord> {
   private readonly postRepository: PostRepository;
@@ -16,7 +20,7 @@ export class UpdatePostUseCase implements UseCase<UpdatePostUseCaseInput, PostWi
     await ensurePostOwnership(
       this.postRepository,
       postId,
-      user.id,
+      user,
       'You can only update your own posts',
     );
 

@@ -52,6 +52,7 @@ describe('GET /api/posts', () => {
           id: post.id,
           title: post.title,
           content: post.content,
+          premium: false,
           imageUrl: null,
           createdAt: post.createdAt.toISOString(),
           author: { id: user.id, name: user.name },
@@ -103,10 +104,11 @@ describe('GET /api/posts', () => {
       expect(response.body.data[0]).not.toHaveProperty('likedByMe');
     });
 
-    it('ignores an invalid Authorization header (public route)', async () => {
+    it('returns 401 when the Authorization header is present but invalid', async () => {
       const response = await request(app).get(route).set('Authorization', 'Bearer invalid');
 
-      expect(response.status).toBe(200);
+      expect(response.status).toBe(401);
+      expect(response.body.error.code).toBe('UNAUTHORIZED');
     });
 
     it('does not expose author email or password', async () => {

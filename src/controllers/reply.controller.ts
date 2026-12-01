@@ -43,7 +43,12 @@ export const createReplyController: RequestHandler = async (req, res) => {
   const user = getAuthenticatedUser(req);
   const { id } = createReplyParamsSchema.parse(req.params);
   const data = createReplyBodySchema.parse(req.body);
-  const reply = await createReply.execute({ postId: id, data, author: user });
+  const reply = await createReply.execute({
+    postId: id,
+    data,
+    author: user,
+    viewerIsPremium: user.premium,
+  });
   res.status(201).json(toReplyOutputDTO(reply));
 };
 

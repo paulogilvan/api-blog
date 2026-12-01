@@ -31,7 +31,7 @@ describe('DeletePostUseCase', () => {
   it('deletes the image file after deleting the post', async () => {
     const { useCase, postRepository, fileStorage } = setup();
 
-    await useCase.execute({ postId: 10, userId: 1 });
+    await useCase.execute({ postId: 10, userId: 1, viewerIsPremium: true });
 
     expect(postRepository.delete).toHaveBeenCalledWith(10);
     expect(fileStorage.delete).toHaveBeenCalledExactlyOnceWith('posts/photo.webp');
@@ -40,7 +40,7 @@ describe('DeletePostUseCase', () => {
   it('does not touch the disk when the post had no image', async () => {
     const { useCase, fileStorage } = setup({ delete: async () => ({ imagePath: null }) });
 
-    await useCase.execute({ postId: 10, userId: 1 });
+    await useCase.execute({ postId: 10, userId: 1, viewerIsPremium: true });
 
     expect(fileStorage.delete).not.toHaveBeenCalled();
   });
@@ -53,14 +53,14 @@ describe('DeletePostUseCase', () => {
       },
     });
 
-    await expect(useCase.execute({ postId: 10, userId: 1 })).resolves.toBeUndefined();
+    await expect(useCase.execute({ postId: 10, userId: 1, viewerIsPremium: true })).resolves.toBeUndefined();
     expect(log).toHaveBeenCalled();
   });
 
   it('returns 404 when the post disappears before the delete', async () => {
     const { useCase, fileStorage } = setup({ delete: async () => null });
 
-    await expect(useCase.execute({ postId: 10, userId: 1 })).rejects.toThrow('Post not found');
+    await expect(useCase.execute({ postId: 10, userId: 1, viewerIsPremium: true })).rejects.toThrow('Post not found');
     expect(fileStorage.delete).not.toHaveBeenCalled();
   });
 });

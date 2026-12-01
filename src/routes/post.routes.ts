@@ -17,9 +17,9 @@ import { singleImage } from '../middlewares/upload.ts';
 
 export const postRoutes = Router();
 
-// Públicas
-postRoutes.get('/', listPostsController);
-// Pública com autenticação opcional: o token, se enviado, define `likedByMe`.
+// Autenticação opcional: sem header, só posts públicos. Header inválido → 401.
+// Token de usuário premium inclui os posts premium na mesma lista.
+postRoutes.get('/', optionalAuthentication, listPostsController);
 postRoutes.get('/:id', optionalAuthentication, getPostController);
 
 // Protegidas

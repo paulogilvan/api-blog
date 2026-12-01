@@ -16,6 +16,7 @@ const storedReply = {
 function setup(
   overrides: {
     create?: ReplyRepository['create'];
+    findAuthorId?: PostRepository['findAuthorId'];
     findWithAuthorContact?: PostRepository['findWithAuthorContact'];
     createNewReplyEmailJob?: EmailJobRepository['createNewReplyEmailJob'];
   } = {},
@@ -24,6 +25,7 @@ function setup(
     create: vi.fn(overrides.create ?? (async () => storedReply)),
   };
   const postRepository = {
+    findAuthorId: vi.fn(overrides.findAuthorId ?? (async () => postOwner.id)),
     findWithAuthorContact: vi.fn(
       overrides.findWithAuthorContact ?? (async () => ({ title: 'My post', author: postOwner })),
     ),
@@ -41,7 +43,12 @@ function setup(
   return { useCase, replyRepository, postRepository, emailJobRepository };
 }
 
-const input = (author = replier) => ({ postId: 5, data: { content: 'Great post!' }, author });
+const input = (author = replier) => ({
+  postId: 5,
+  data: { content: 'Great post!' },
+  author,
+  viewerIsPremium: true,
+});
 
 describe('CreateReplyUseCase', () => {
   afterEach(() => {
@@ -85,9 +92,26 @@ describe('CreateReplyUseCase', () => {
   });
 
   it('does not look up nor create the e-mail job when the post does not exist (404)', async () => {
-    const { useCase, emailJobRepository, postRepository } = setup({ create: async () => null });
+    const { useCase, emailJobRepository, postRepository, replyRepository } = setup({
+      create: async () => null,
+    });
 
     await expect(useCase.execute(input())).rejects.toThrow('Post not found');
+    expect(replyRepository.create).toHaveBeenCalled();
+    expect(postRepository.findWithAuthorContact).not.toHaveBeenCalled();
+    expect(emailJobRepository.createNewReplyEmailJob).not.toHaveBeenCalled();
+  });
+
+  it('does not create the reply or the e-mail job when the post is not visible', async () => {
+    const { useCase, emailJobRepository, postRepository, replyRepository } = setup({
+      findAuthorId: async () => null,
+    });
+
+    await expect(useCase.execute({ ...input(), viewerIsPremium: false })).rejects.toThrow(
+      'Post not found',
+    );
+    expect(postRepository.findAuthorId).toHaveBeenCalledWith(5, false);
+    expect(replyRepository.create).not.toHaveBeenCalled();
     expect(postRepository.findWithAuthorContact).not.toHaveBeenCalled();
     expect(emailJobRepository.createNewReplyEmailJob).not.toHaveBeenCalled();
   });

@@ -4,7 +4,11 @@ import type { ImageProcessor } from '../../utils/image-processor.ts';
 import type { UseCase } from '../use-case.ts';
 import { ensurePostOwnership, postNotFound, type PostAuthor } from './post-ownership.ts';
 
-export type UpdatePostImageInput = { postId: number; image: Buffer; user: PostAuthor };
+export type UpdatePostImageInput = {
+  postId: number;
+  image: Buffer;
+  user: PostAuthor & { premium: boolean };
+};
 
 export class UpdatePostImageUseCase implements UseCase<UpdatePostImageInput, PostWithAuthorRecord> {
   private readonly postRepository: PostRepository;
@@ -26,7 +30,7 @@ export class UpdatePostImageUseCase implements UseCase<UpdatePostImageInput, Pos
     await ensurePostOwnership(
       this.postRepository,
       postId,
-      user.id,
+      user,
       'You can only update your own posts',
     );
 

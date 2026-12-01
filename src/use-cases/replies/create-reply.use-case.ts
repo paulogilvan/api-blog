@@ -7,10 +7,15 @@ import type {
   ReplyWithAuthorRecord,
 } from '../../repositories/reply.repository.ts';
 import type { CreateReplyBody } from '../../schemas/reply.schema.ts';
-import { postNotFound, type PostAuthor } from '../posts/post-ownership.ts';
+import { ensurePostVisible, postNotFound, type PostAuthor } from '../posts/post-ownership.ts';
 import type { UseCase } from '../use-case.ts';
 
-export type CreateReplyInput = { postId: number; data: CreateReplyBody; author: PostAuthor };
+export type CreateReplyInput = {
+  postId: number;
+  data: CreateReplyBody;
+  author: PostAuthor;
+  viewerIsPremium: boolean;
+};
 
 export class CreateReplyUseCase implements UseCase<CreateReplyInput, ReplyWithAuthorRecord> {
   private readonly replyRepository: ReplyRepository;
@@ -27,7 +32,15 @@ export class CreateReplyUseCase implements UseCase<CreateReplyInput, ReplyWithAu
     this.emailJobRepository = emailJobRepository;
   }
 
-  async execute({ postId, data, author }: CreateReplyInput): Promise<ReplyWithAuthorRecord> {
+  async execute({
+    postId,
+    data,
+    author,
+    viewerIsPremium,
+  }: CreateReplyInput): Promise<ReplyWithAuthorRecord> {
+    // Antes de gravar: post invisível não ganha reply nem e-mail.
+    await ensurePostVisible(this.postRepository, postId, viewerIsPremium);
+
     const reply = await this.replyRepository.create({
       content: data.content,
       postId,

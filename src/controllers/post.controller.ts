@@ -77,14 +77,19 @@ const updatePostImage: UseCase<UpdatePostImageInput, PostWithAuthorRecord> =
 
 export const listPostsController: RequestHandler = async (req, res) => {
   const { page } = listPostsQuerySchema.parse(req.query);
-  const result = await listPosts.execute({ page });
+  const viewer = getOptionalUser(req);
+  const result = await listPosts.execute({ page, includePremium: viewer?.premium ?? false });
   res.status(200).json(toPostListOutputDTO(result, page));
 };
 
 export const getPostController: RequestHandler = async (req, res) => {
   const { id } = postIdParamsSchema.parse(req.params);
   const viewer = getOptionalUser(req);
-  const post = await getPost.execute({ postId: id, viewerId: viewer?.id ?? null });
+  const post = await getPost.execute({
+    postId: id,
+    viewerId: viewer?.id ?? null,
+    includePremium: viewer?.premium ?? false,
+  });
   res.status(200).json(toPostDetailOutputDTO(post));
 };
 
@@ -119,6 +124,6 @@ export const updatePostImageController: RequestHandler = async (req, res) => {
 export const deletePostController: RequestHandler = async (req, res) => {
   const user = getAuthenticatedUser(req);
   const { id } = postIdParamsSchema.parse(req.params);
-  await deletePost.execute({ postId: id, userId: user.id });
+  await deletePost.execute({ postId: id, userId: user.id, viewerIsPremium: user.premium });
   res.status(204).end();
 };

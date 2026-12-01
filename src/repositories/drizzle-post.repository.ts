@@ -1,4 +1,4 @@
-import { desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import { postLikes, posts, replies, users } from '../db/schema.ts';
 import type {
@@ -13,8 +13,14 @@ const postColumns = {
   title: posts.title,
   content: posts.content,
   imagePath: posts.imagePath,
+  premium: posts.premium,
   createdAt: posts.createdAt,
 };
+
+/** Post premium some da leitura quando o consultante não pode vê-lo: o id não vaza via 403. */
+function onlyIfVisible(id: number, includePremium: boolean) {
+  return and(eq(posts.id, id), includePremium ? undefined : eq(posts.premium, false));
+}
 
 // Subconsultas correlacionadas: contam likes e replies de cada post usando índices que
 // começam por `post_id` (PK de post_likes e replies_post_id_created_at_id_idx), sem
@@ -44,19 +50,30 @@ function toPostWithAuthor({ authorId, authorName, ...post }: PublicPostRow): Pos
 
 /** Adapter Drizzle para o PostRepository. */
 export class DrizzlePostRepository implements PostRepository {
-  async findMany({ limit, offset }: { limit: number; offset: number }) {
+  async findMany({
+    limit,
+    offset,
+    includePremium,
+  }: {
+    limit: number;
+    offset: number;
+    includePremium: boolean;
+  }) {
     // Página e contagem no mesmo snapshot: o `total` sempre bate com os dados retornados.
+    // O filtro de premium entra nas duas leituras, senão `meta.total` contaria o que a página esconde.
+    const visibility = includePremium ? undefined : eq(posts.premium, false);
     const { rows, total } = await db.transaction(
       async (tx) => {
         const rows = await tx
           .select(publicPostColumns)
           .from(posts)
           .innerJoin(users, eq(posts.authorId, users.id))
+          .where(visibility)
           // `id` desempata posts com o mesmo createdAt, mantendo a paginação estável.
           .orderBy(desc(posts.createdAt), desc(posts.id))
           .limit(limit)
           .offset(offset);
-        const total = await tx.$count(posts);
+        const total = visibility ? await tx.$count(posts, visibility) : await tx.$count(posts);
         return { rows, total };
       },
       { isolationLevel: 'repeatable read', accessMode: 'read only' },
@@ -65,22 +82,22 @@ export class DrizzlePostRepository implements PostRepository {
     return { rows: rows.map(toPostWithAuthor), total };
   }
 
-  async findById(id: number) {
+  async findById(id: number, includePremium: boolean) {
     const [row] = await db
       .select(publicPostColumns)
       .from(posts)
       .innerJoin(users, eq(posts.authorId, users.id))
-      .where(eq(posts.id, id))
+      .where(onlyIfVisible(id, includePremium))
       .limit(1);
 
     return row ? toPostWithAuthor(row) : null;
   }
 
-  async findAuthorId(id: number) {
+  async findAuthorId(id: number, includePremium: boolean) {
     const [post] = await db
       .select({ authorId: posts.authorId })
       .from(posts)
-      .where(eq(posts.id, id))
+      .where(onlyIfVisible(id, includePremium))
       .limit(1);
 
     return post?.authorId ?? null;
@@ -106,7 +123,7 @@ export class DrizzlePostRepository implements PostRepository {
     };
   }
 
-  async create(data: { title: string; content: string; authorId: number }) {
+  async create(data: { title: string; content: string; authorId: number; premium: boolean }) {
     const [post] = await db.insert(posts).values(data).returning(postColumns);
     return post;
   }
