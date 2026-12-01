@@ -7,6 +7,10 @@ const validEnv = {
   SMTP_HOST: 'localhost',
   SMTP_PORT: '1026',
   SMTP_FROM: 'Blog API <no-reply@blog.local>',
+  STRIPE_SECRET_KEY: 'sk_test_placeholder',
+  STRIP_PRICE_ID: 'price_placeholder',
+  STRIPE_SUCCESS_URL: 'http://localhost:3000/',
+  STRIPE_CANCEL_URL: 'http://localhost:3000/',
 };
 
 function parse(overrides: Record<string, string | undefined> = {}) {
@@ -84,4 +88,36 @@ describe('envSchema (SMTP)', () => {
       expect(errorPaths(parse({ SMTP_FROM: from }))).toContain('SMTP_FROM');
     },
   );
+});
+
+describe('envSchema (Stripe)', () => {
+  it('accepts the checkout settings', () => {
+    const result = parse();
+
+    expect(result.success).toBe(true);
+    expect(result.data).toMatchObject({
+      STRIPE_SECRET_KEY: 'sk_test_placeholder',
+      STRIP_PRICE_ID: 'price_placeholder',
+      STRIPE_SUCCESS_URL: 'http://localhost:3000/',
+      STRIPE_CANCEL_URL: 'http://localhost:3000/',
+    });
+  });
+
+  it.each(['STRIPE_SECRET_KEY', 'STRIP_PRICE_ID', 'STRIPE_SUCCESS_URL', 'STRIPE_CANCEL_URL'])(
+    'requires %s',
+    (name) => {
+      expect(errorPaths(parse({ [name]: undefined }))).toContain(name);
+    },
+  );
+
+  it.each(['STRIPE_SECRET_KEY', 'STRIP_PRICE_ID'])(
+    'rejects a blank %s',
+    (name) => {
+      expect(errorPaths(parse({ [name]: '   ' }))).toContain(name);
+    },
+  );
+
+  it.each(['STRIPE_SUCCESS_URL', 'STRIPE_CANCEL_URL'])('rejects an invalid %s', (name) => {
+    expect(errorPaths(parse({ [name]: 'not-a-url' }))).toContain(name);
+  });
 });

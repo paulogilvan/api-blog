@@ -9,6 +9,7 @@ API REST de blog com autenticação por token de sessão e gestão de posts, esc
 - Usuários autenticados podem **responder** (reply) posts e **apagar apenas as próprias replies**.
 - O autor do post **recebe um e-mail** a cada nova reply de outra pessoa.
 - Usuários autenticados podem **consultar os próprios dados** (`GET /api/me`).
+- Usuários autenticados podem **iniciar a compra de acesso premium** (`POST /api/me/checkout`), que devolve a URL de um checkout do Stripe.
 - Usuários autenticados podem **enviar ou trocar o próprio avatar** (imagem redimensionada para 200×200 e salva em disco).
 - O dono de um post pode **enviar ou trocar a imagem do post** (reduzida para no máximo 720p e salva em disco).
 
@@ -24,6 +25,7 @@ API REST de blog com autenticação por token de sessão e gestão de posts, esc
 | Hash de senha | bcrypt |
 | Upload / imagens | Multer (multipart em memória) + Sharp (redimensiona e converte para WebP) |
 | E-mail | Nodemailer (SMTP); em dev/teste, Mailpit (SMTP falso via Docker Compose) |
+| Pagamento | Stripe Checkout (pagamento único de acesso premium) |
 | Testes | Vitest + Supertest (integração com banco real) |
 
 ## Requisitos
@@ -74,6 +76,10 @@ curl http://localhost:3333/api/health
 | `SMTP_USER` / `SMTP_PASS` | Credenciais SMTP. Opcionais, mas precisam vir juntas | — |
 | `REDIS_URL` | URL do Redis das filas (BullMQ) | obrigatória |
 | `QUEUE_PREFIX` | Prefixo das chaves das filas no Redis (o Bull Board de dev lê `bull`; o de testes, `bull-test`) | `bull` |
+| `STRIPE_SECRET_KEY` | Chave secreta do Stripe | obrigatória |
+| `STRIP_PRICE_ID` | Price do acesso premium (pagamento único) | obrigatória |
+| `STRIPE_SUCCESS_URL` | URL para onde o Stripe redireciona após o pagamento | obrigatória |
+| `STRIPE_CANCEL_URL` | URL para onde o Stripe redireciona se o checkout for cancelado | obrigatória |
 
 Os valores são validados com Zod ao iniciar. Se algum for inválido, a aplicação não sobe.
 
@@ -118,6 +124,7 @@ Authorization: Bearer <token>
 | `DELETE` | `/api/posts/:id/replies/:replyId` | Sim | Apaga a própria reply |
 | `GET` | `/api/me` | Sim | Retorna os dados do usuário logado |
 | `PUT` | `/api/me/avatar` | Sim | Envia ou troca o próprio avatar |
+| `POST` | `/api/me/checkout` | Sim | Cria um checkout Stripe e retorna a URL |
 | `GET` | `/api/health` | Não | Status da API e do banco |
 
 ### Autenticação
@@ -336,6 +343,24 @@ curl -X PUT http://localhost:3333/api/me/avatar \
 - Enviar um novo avatar substitui o anterior e apaga o arquivo antigo do disco.
 - O arquivo fica acessível em `GET /uploads/avatars/<uuid>.webp` (fora do prefixo `/api`).
 - Erros (todos **400** `VALIDATION_ERROR`): `Image is required` (sem arquivo), `Unexpected file field` (campo diferente de `image` ou mais de um arquivo), `File too large` (acima de 5 MB), `Invalid image` (não é JPEG/PNG/WebP válido) e `Invalid multipart body` (corpo multipart malformado). Sem token, **401** antes de ler o arquivo.
+
+### Checkout premium
+
+**`POST /api/me/checkout`** abre uma sessão de Checkout do Stripe (pagamento único) para o usuário logado e responde **200** só com a URL:
+
+```bash
+curl -X POST http://localhost:3333/api/me/checkout \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+```json
+{ "url": "https://checkout.stripe.com/c/pay/cs_test_..." }
+```
+
+- Não recebe body. O price e as URLs de sucesso e cancelamento vêm do ambiente (`STRIP_PRICE_ID`, `STRIPE_SUCCESS_URL`, `STRIPE_CANCEL_URL`).
+- O id do usuário logado vai em `client_reference_id` e o e-mail dele em `customer_email`.
+- Sem token, com token inválido ou com token substituído por um novo login, responde **401**.
+- Se o Stripe não devolver uma URL, responde **500** `Internal server error`.
 
 Os parâmetros `id`, `replyId` e `page` aceitam apenas inteiros decimais positivos (`1`, `2`, `42`). Valores como `0`, `-1`, `01`, `1.5` ou `0x10` retornam 400.
 

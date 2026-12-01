@@ -40,6 +40,11 @@ export const envSchema = z
     // Prefixo das chaves das filas BullMQ no Redis. `bull` é o que o Bull Board lê; os testes
     // usam outro para não misturar jobs com os de dev no mesmo Redis.
     QUEUE_PREFIX: z.string().trim().min(1).default('bull'),
+    // Checkout de acesso premium. `STRIP_PRICE_ID` mantém o nome já usado no .env.
+    STRIPE_SECRET_KEY: z.string().trim().min(1),
+    STRIP_PRICE_ID: z.string().trim().min(1),
+    STRIPE_SUCCESS_URL: z.url(),
+    STRIPE_CANCEL_URL: z.url(),
   })
   .refine((env) => (env.SMTP_USER === undefined) === (env.SMTP_PASS === undefined), {
     message: 'SMTP_USER and SMTP_PASS must be set together',
