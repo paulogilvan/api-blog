@@ -3,6 +3,7 @@ import cors from 'cors';
 import { UPLOADS_PUBLIC_PATH } from './dtos/upload-url.ts';
 import { env } from './env.ts';
 import { errorHandler, notFoundHandler } from './middlewares/error-handler.ts';
+import { stripeRawBody } from './middlewares/stripe-raw-body.ts';
 import { routes } from './routes/index.ts';
 
 export function createApp() {
@@ -10,6 +11,9 @@ export function createApp() {
 
   app.use(cors());
   app.disable('x-powered-by');
+
+  // Antes do JSON parser: a assinatura do Stripe é dos bytes originais desta rota.
+  app.use('/api/webhook/stripe', stripeRawBody());
   app.use(express.json());
 
   // Imagens processadas (sempre WebP gerado pelo servidor). `nosniff` impede o navegador de

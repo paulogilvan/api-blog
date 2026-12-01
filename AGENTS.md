@@ -14,8 +14,8 @@ API REST de blog em **TypeScript + Express 5 + Drizzle ORM + PostgreSQL 17**.
 - Replies: usuário autenticado responde posts e só o autor da reply a apaga; as replies são públicas e aparecem no post individual.
 - Imagens: foto do post e avatar do usuário, enviados via `multipart/form-data`, processados com **Sharp** e gravados em disco; o banco guarda só o caminho relativo. Ver [Uploads de imagem](#uploads-de-imagem-foto-do-post-e-avatar).
 - Notificação por e-mail: o autor do post recebe um e-mail quando alguém responde ao post dele. O use case só cria um job na fila **BullMQ** (Redis); o worker envia via **Nodemailer**; em dev/teste o SMTP é o **Mailpit**. Ver [E-mail](#e-mail-notificação-de-nova-reply).
-- Checkout: `POST /api/me/checkout` abre uma sessão de Checkout do Stripe (pagamento único) e devolve só a URL. Ainda **não** há webhook, nem coluna de premium, nem posts premium. Ver [Checkout Stripe](#checkout-stripe).
-- Escopo fechado em **auth + posts + likes + replies + imagens + e-mail de nova reply + checkout Stripe** (sem logout, perfil além de `GET /me`, do avatar e do checkout, troca de senha, admin, thread de replies, like em reply, paginação ou edição de replies, nem outros e-mails, nem webhook de pagamento — ver `docs/api.md`).
+- Checkout: `POST /api/me/checkout` abre uma sessão de Checkout do Stripe (pagamento único) e devolve só a URL. `POST /api/webhook/stripe` confere a assinatura de `checkout.session.completed` e lê o `client_reference_id`. Ainda **não** há coluna de premium nem posts premium. Ver [Checkout Stripe](#checkout-stripe).
+- Escopo fechado em **auth + posts + likes + replies + imagens + e-mail de nova reply + checkout Stripe + webhook de checkout concluído** (sem logout, perfil além de `GET /me`, do avatar e do checkout, troca de senha, admin, thread de replies, like em reply, paginação ou edição de replies, nem outros e-mails, nem gravar premium — ver `docs/api.md`).
 
 Idioma: código (identificadores, mensagens de erro da API) e mensagens de commit em **inglês**; comentários e docs em **português**.
 
@@ -41,14 +41,14 @@ Route → [ensureAuthenticated] → [upload (Multer)] → Controller → Use Cas
                                                     Zod (entrada)          Drizzle*Repository, BcryptPasswordHasher,
                                                     DTO mapper (saída)     CryptoTokenGenerator, SharpImageProcessor,
                                                                            DiskFileStorage, NodemailerMailer,
-                                                                           StripeCheckoutGateway
+                                                                           StripeCheckoutGateway, StripeWebhookVerifier
 ```
 
 | Pasta | Responsabilidade |
 |---|---|
 | `src/server.ts` | Sobe o servidor e faz shutdown gracioso (fecha o `pool`) |
 | `src/app.ts` | `createApp()` — monta Express, rotas em `/api`, 404 e error handler. Usado pelos testes |
-| `src/env.ts` | Valida `NODE_ENV`, `PORT`, `DATABASE_URL`, `UPLOAD_DIR`, as variáveis `SMTP_*`, `QUEUE_PREFIX` e as do Stripe (`STRIPE_SECRET_KEY`, `STRIP_PRICE_ID`, `STRIPE_SUCCESS_URL`, `STRIPE_CANCEL_URL`) com Zod; a app não sobe se inválido (`REDIS_URL` é checada em `src/queues/connection.ts`) |
+| `src/env.ts` | Valida `NODE_ENV`, `PORT`, `DATABASE_URL`, `UPLOAD_DIR`, as variáveis `SMTP_*`, `QUEUE_PREFIX` e as do Stripe (`STRIPE_SECRET_KEY`, `STRIP_PRICE_ID`, `STRIPE_SUCCESS_URL`, `STRIPE_CANCEL_URL`, `STRIPE_WEBHOOK_SECRET`) com Zod; a app não sobe se inválido (`REDIS_URL` é checada em `src/queues/connection.ts`) |
 | `src/routes/` | Só mapeia método/caminho → middleware/controller |
 | `src/controllers/` | HTTP: valida `body/params/query` com Zod, chama o use case, define status e responde via mapper de DTO. **Também é o ponto de composição (DI manual)** |
 | `src/schemas/` | Schemas Zod de entrada + tipos inferidos (`RegisterInput`, `CreatePostInput`, `CreateReplyBody`…); `common.schema.ts` tem `positiveIntFromString` para ids/páginas da URL |
@@ -58,7 +58,7 @@ Route → [ensureAuthenticated] → [upload (Multer)] → Controller → Use Cas
 | `src/queues/` | BullMQ: `connection.ts` (ioredis compartilhado), `emails/` (`names.ts` sem efeitos colaterais, `queue.ts`, `processor.ts` puro sobre `Mailer`, `worker.ts` = composição do worker) e `pings/` (fila de exemplo). **Único lugar, junto com `BullMqEmailJobRepository`, que importa `bullmq`** |
 | `src/emails/` | Conteúdo dos e-mails em funções puras (`buildNewReplyEmail`) + `escapeHtml` |
 | `src/dtos/` | Tipos de saída da API + mappers puros (`toPostOutputDTO`, `toPostDetailOutputDTO`, `toPostListOutputDTO`, `toLikesOutputDTO`, `toReplyOutputDTO`, `toAuthOutputDTO`) |
-| `src/middlewares/` | `ensureAuthenticated` (+ `getAuthenticatedUser(req)`), `optionalAuthentication` (+ `getOptionalUser(req)`), `errorHandler`/`notFoundHandler` e `upload.ts` (instâncias do Multer — **único lugar do projeto que importa `multer`**) |
+| `src/middlewares/` | `ensureAuthenticated` (+ `getAuthenticatedUser(req)`), `optionalAuthentication` (+ `getOptionalUser(req)`), `errorHandler`/`notFoundHandler`, `upload.ts` (instâncias do Multer — **único lugar do projeto que importa `multer`**) e `stripe-raw-body.ts` (corpo cru do webhook, **antes** do `express.json()`) |
 | `src/errors/app-error.ts` | `AppError(code, message, details?)`; o status HTTP sai do `code` |
 | `src/db/` | `pool`, `db` (Drizzle) e `schema.ts` (tabelas `users`, `posts`, `post_likes`, `replies`) |
 | `uploads/` | Imagens gravadas em runtime (`UPLOAD_DIR`), servidas em `/uploads` via `express.static`. **Gitignored** |
@@ -198,12 +198,18 @@ Implementado: `Mailer` + `NodemailerMailer` (`src/utils/`), `buildNewReplyEmail`
 
 Implementado: `CheckoutGateway` (`src/utils/checkout-gateway.ts`) + `StripeCheckoutGateway` (`src/utils/stripe-checkout-gateway.ts`) e `CreateCheckoutUseCase` (`src/use-cases/billing/create-checkout.use-case.ts`). Composição no `me.controller.ts`; rota `POST /me/checkout` com `ensureAuthenticated`.
 
-- `env.ts`: `STRIPE_SECRET_KEY` e `STRIP_PRICE_ID` (o nome sem o segundo E é o que está no `.env`) obrigatórios, não vazios; `STRIPE_SUCCESS_URL` e `STRIPE_CANCEL_URL` são URLs. O schema é coberto por `tests/unit/env.spec.ts`. `.env.test` leva placeholders: a suíte não chama a API do Stripe.
-- Interface `CheckoutGateway.create({ clientReferenceId, customerEmail })` → `{ url }`. Price e URLs de retorno ficam na config do adapter, como o remetente do SMTP. **Nenhum outro arquivo importa `stripe`.**
+Webhook: `WebhookVerifier` (`src/utils/webhook-verifier.ts`) + `StripeWebhookVerifier` (`src/utils/stripe-webhook-verifier.ts`) e `HandleStripeWebhookUseCase` (`src/use-cases/billing/handle-stripe-webhook.use-case.ts`). Composição no `webhook.controller.ts`; rota pública `POST /webhook/stripe`.
+
+- `env.ts`: `STRIPE_SECRET_KEY`, `STRIP_PRICE_ID` (o nome sem o segundo E é o que está no `.env`) e `STRIPE_WEBHOOK_SECRET` obrigatórios, não vazios; `STRIPE_SUCCESS_URL` e `STRIPE_CANCEL_URL` são URLs. O schema é coberto por `tests/unit/env.spec.ts`. `.env.test` leva placeholders: a suíte não chama a API do Stripe.
+- Interface `CheckoutGateway.create({ clientReferenceId, customerEmail })` → `{ url }`. Price e URLs de retorno ficam na config do adapter, como o remetente do SMTP. **Só `stripe-checkout-gateway.ts` e `stripe-webhook-verifier.ts` importam `stripe`.**
 - `CreateCheckoutUseCase` recebe o gateway pelo construtor e **nunca** importa o SDK. Manda `String(userId)` e o e-mail já carregado pelo `ensureAuthenticated` (`UserRecord`). Não há query extra.
 - O adapter chama `checkout.sessions.create` com `mode: 'payment'`, `line_items: [{ price, quantity: 1 }]`, `success_url`, `cancel_url`, `client_reference_id` e `customer_email`. Timeout do client: 10 s, sem retry (`maxNetworkRetries: 0`).
 - URL ausente ou erro do SDK: log só com `type`/`code`/`statusCode` (nunca `error.message`, `raw` ou o e-mail) e `AppError('INTERNAL_ERROR', 'Internal server error')`. O `errorHandler` devolve 500 genérico; o objeto cru do SDK não pode chegar lá, porque pode carregar o e-mail do request.
-- Fora deste fluxo: webhook, gravar o usuário como premium e posts premium.
+- Webhook: `express.raw` em `app.ts` **antes** do `express.json()`, só em `/api/webhook/stripe` (`stripe-raw-body.ts` traduz erro do parser para `VALIDATION_ERROR`, senão o corpo iria ao log). O use case só chama `verifyCompletedCheckout(rawBody, signature)`. O adapter usa `stripe.webhooks.constructEvent` com `STRIPE_WEBHOOK_SECRET`.
+  - Evento `checkout.session.completed` com `client_reference_id` não vazio → **200** (`OK`). O id não volta na resposta e ainda não é gravado.
+  - Sem header, assinatura inválida, corpo alterado, JSON inválido, outro tipo de evento ou sessão sem `client_reference_id` → **400** `VALIDATION_ERROR`.
+  - Falha do `constructEvent`: log só com `code` (`errorCode`), nunca `error.message` nem o payload — a mensagem do SDK cita o sufixo do segredo e o erro carrega o corpo (e-mail).
+- Fora deste fluxo: gravar o usuário como premium e posts premium.
 
 ## Testes
 
@@ -215,6 +221,7 @@ Implementado: `CheckoutGateway` (`src/utils/checkout-gateway.ts`) + `StripeCheck
 - **E-mail nos testes**: contra o **Mailpit real** (`mailpit_test`, SMTP 1026, API HTTP 8026), sem mock do Nodemailer nos testes de integração. A caixa é limpa **uma vez por execução** (`clearMailbox()` no `tests/global-setup.ts`), para os e-mails da última execução ficarem visíveis na UI (http://localhost:8026); **não** chame `clearMailbox()` nos specs. O isolamento entre testes é por marca: `markMailbox()` no `beforeEach` guarda a mensagem mais recente, e `listMessages()`/`waitForMessage({ to })` só enxergam o que chegou depois dela. Helper `tests/helpers/mailpit.ts`: `waitForMessage({ to })` (polling curto, erro claro se nada chegar), `getMessage(id)` (`Text`/`HTML` completos) e `listMessages()` — para afirmar que **nada** foi enviado, espere um pouco e cheque `listMessages()` vazio. `tests/integration/mailpit.spec.ts` valida a infra (SMTP do `.env.test` respondendo e o helper). Cubra: e-mail chega ao dono do post, não é enviado em auto-reply, HTML escapado, e a reply ainda retorna 201 se a fila estiver fora (use um `EmailJobRepository` que falha injetado num teste unitário do use case).
 - **Filas nos testes**: mesmo Redis de dev, com `QUEUE_PREFIX=bull-test` no `.env.test`, visíveis no `bullboard_test` (http://localhost:3001). É um painel separado porque um painel só não exibe duas filas `emails` em prefixos diferentes. O `global-setup` limpa a fila de teste no início da execução; `tests/setup.ts` (`setupFiles`) fecha a fila e a conexão Redis ao fim de cada arquivo. Só `tests/integration/replies/create.spec.ts` inicia o worker (`beforeAll`); no `beforeEach` ele chama `waitForEmailQueueIdle()` e `clearEmailQueue()` antes do `markMailbox()`, para um e-mail atrasado não vazar para o teste seguinte. Helpers em `tests/helpers/queue.ts` (`clearEmailQueue`, `emailQueueJobCount`, `waitForEmailQueueIdle`). Para afirmar que nada foi enfileirado, cheque `emailQueueJobCount()` igual a 0.
 - **Checkout nos testes**: não chama o Stripe. O 401 de `POST /api/me/checkout` é integração (`tests/integration/me/checkout.spec.ts`). O mapeamento id/e-mail e os params da sessão (incluindo o log sem e-mail) são unitários, com um `CheckoutSessionCreator` injetado no adapter.
+- **Webhook nos testes**: também não chama a API do Stripe. A integração (`tests/integration/webhook/stripe.spec.ts`) assina o corpo com `generateTestHeaderString` e o `STRIPE_WEBHOOK_SECRET` do `.env.test`. O corpo enviado tem de ser o mesmo byte a byte que foi assinado. O log sem e-mail/segredo fica no teste unitário do verifier.
 - Testes descrevem comportamento em inglês. O projeto foi construído com **TDD**: ao adicionar/alterar comportamento, escreva ou atualize o teste de integração correspondente.
 - Antes de concluir uma tarefa: `npm run typecheck` e `npm test` (com `npm run db:up` se os containers não estiverem rodando).
 

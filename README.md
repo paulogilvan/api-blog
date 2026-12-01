@@ -10,6 +10,7 @@ API REST de blog com autenticação por token de sessão e gestão de posts, esc
 - O autor do post **recebe um e-mail** a cada nova reply de outra pessoa.
 - Usuários autenticados podem **consultar os próprios dados** (`GET /api/me`).
 - Usuários autenticados podem **iniciar a compra de acesso premium** (`POST /api/me/checkout`), que devolve a URL de um checkout do Stripe.
+- O Stripe avisa a API quando o pagamento termina (`POST /api/webhook/stripe`). Por enquanto a API só confere a assinatura e lê o `client_reference_id`.
 - Usuários autenticados podem **enviar ou trocar o próprio avatar** (imagem redimensionada para 200×200 e salva em disco).
 - O dono de um post pode **enviar ou trocar a imagem do post** (reduzida para no máximo 720p e salva em disco).
 
@@ -25,7 +26,7 @@ API REST de blog com autenticação por token de sessão e gestão de posts, esc
 | Hash de senha | bcrypt |
 | Upload / imagens | Multer (multipart em memória) + Sharp (redimensiona e converte para WebP) |
 | E-mail | Nodemailer (SMTP); em dev/teste, Mailpit (SMTP falso via Docker Compose) |
-| Pagamento | Stripe Checkout (pagamento único de acesso premium) |
+| Pagamento | Stripe Checkout (pagamento único) e webhook de `checkout.session.completed` |
 | Testes | Vitest + Supertest (integração com banco real) |
 
 ## Requisitos
@@ -80,6 +81,7 @@ curl http://localhost:3333/api/health
 | `STRIP_PRICE_ID` | Price do acesso premium (pagamento único) | obrigatória |
 | `STRIPE_SUCCESS_URL` | URL para onde o Stripe redireciona após o pagamento | obrigatória |
 | `STRIPE_CANCEL_URL` | URL para onde o Stripe redireciona se o checkout for cancelado | obrigatória |
+| `STRIPE_WEBHOOK_SECRET` | Segredo que assina o webhook `POST /api/webhook/stripe` | obrigatória |
 
 Os valores são validados com Zod ao iniciar. Se algum for inválido, a aplicação não sobe.
 
@@ -125,6 +127,7 @@ Authorization: Bearer <token>
 | `GET` | `/api/me` | Sim | Retorna os dados do usuário logado |
 | `PUT` | `/api/me/avatar` | Sim | Envia ou troca o próprio avatar |
 | `POST` | `/api/me/checkout` | Sim | Cria um checkout Stripe e retorna a URL |
+| `POST` | `/api/webhook/stripe` | Não | Recebe `checkout.session.completed` e confere a assinatura |
 | `GET` | `/api/health` | Não | Status da API e do banco |
 
 ### Autenticação
@@ -361,6 +364,20 @@ curl -X POST http://localhost:3333/api/me/checkout \
 - O id do usuário logado vai em `client_reference_id` e o e-mail dele em `customer_email`.
 - Sem token, com token inválido ou com token substituído por um novo login, responde **401**.
 - Se o Stripe não devolver uma URL, responde **500** `Internal server error`.
+
+### Webhook do Stripe
+
+**`POST /api/webhook/stripe`** recebe o evento `checkout.session.completed`. A rota é pública: o Stripe não manda token. Quem garante a origem é o header `Stripe-Signature`, conferido com `STRIPE_WEBHOOK_SECRET` sobre o corpo **cru** (os mesmos bytes que o Stripe assinou).
+
+Se a assinatura fecha e a sessão tem `client_reference_id`, a API responde **200** com o texto `OK`. Esse id ainda não é gravado e não volta na resposta: o usuário não vira premium.
+
+Qualquer falha responde **400** `VALIDATION_ERROR`:
+
+- `Missing Stripe signature` — sem o header `Stripe-Signature`
+- `Invalid Stripe signature` — assinatura inválida, segredo errado ou corpo alterado depois da assinatura
+- `Invalid webhook payload` — corpo ausente, grande demais, que não é JSON, ou que não chegou cru
+- `Unexpected Stripe event` — evento diferente de `checkout.session.completed`
+- `Missing client reference` — sessão concluída sem `client_reference_id`
 
 Os parâmetros `id`, `replyId` e `page` aceitam apenas inteiros decimais positivos (`1`, `2`, `42`). Valores como `0`, `-1`, `01`, `1.5` ou `0x10` retornam 400.
 

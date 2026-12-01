@@ -43,7 +43,7 @@ function checkoutFailed(log: { type?: string; code?: string; statusCode?: number
   throw new AppError('INTERNAL_ERROR', 'Internal server error');
 }
 
-/** Adapter Stripe Checkout. Único arquivo do projeto que importa `stripe`. */
+/** Adapter Stripe Checkout. O SDK `stripe` também é importado em `stripe-webhook-verifier.ts`. */
 export class StripeCheckoutGateway implements CheckoutGateway {
   private readonly sessions: CheckoutSessionCreator;
   private readonly priceId: string;

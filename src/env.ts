@@ -45,6 +45,9 @@ export const envSchema = z
     STRIP_PRICE_ID: z.string().trim().min(1),
     STRIPE_SUCCESS_URL: z.url(),
     STRIPE_CANCEL_URL: z.url(),
+    // Assinatura do POST /api/webhook/stripe. Sem ela a app não sobe: o endpoint não pode aceitar
+    // um corpo que não dá para conferir.
+    STRIPE_WEBHOOK_SECRET: z.string().trim().min(1),
   })
   .refine((env) => (env.SMTP_USER === undefined) === (env.SMTP_PASS === undefined), {
     message: 'SMTP_USER and SMTP_PASS must be set together',

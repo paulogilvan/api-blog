@@ -11,6 +11,7 @@ const validEnv = {
   STRIP_PRICE_ID: 'price_placeholder',
   STRIPE_SUCCESS_URL: 'http://localhost:3000/',
   STRIPE_CANCEL_URL: 'http://localhost:3000/',
+  STRIPE_WEBHOOK_SECRET: 'whsec_test_placeholder',
 };
 
 function parse(overrides: Record<string, string | undefined> = {}) {
@@ -100,17 +101,21 @@ describe('envSchema (Stripe)', () => {
       STRIP_PRICE_ID: 'price_placeholder',
       STRIPE_SUCCESS_URL: 'http://localhost:3000/',
       STRIPE_CANCEL_URL: 'http://localhost:3000/',
+      STRIPE_WEBHOOK_SECRET: 'whsec_test_placeholder',
     });
   });
 
-  it.each(['STRIPE_SECRET_KEY', 'STRIP_PRICE_ID', 'STRIPE_SUCCESS_URL', 'STRIPE_CANCEL_URL'])(
-    'requires %s',
-    (name) => {
-      expect(errorPaths(parse({ [name]: undefined }))).toContain(name);
-    },
-  );
+  it.each([
+    'STRIPE_SECRET_KEY',
+    'STRIP_PRICE_ID',
+    'STRIPE_SUCCESS_URL',
+    'STRIPE_CANCEL_URL',
+    'STRIPE_WEBHOOK_SECRET',
+  ])('requires %s', (name) => {
+    expect(errorPaths(parse({ [name]: undefined }))).toContain(name);
+  });
 
-  it.each(['STRIPE_SECRET_KEY', 'STRIP_PRICE_ID'])(
+  it.each(['STRIPE_SECRET_KEY', 'STRIP_PRICE_ID', 'STRIPE_WEBHOOK_SECRET'])(
     'rejects a blank %s',
     (name) => {
       expect(errorPaths(parse({ [name]: '   ' }))).toContain(name);
