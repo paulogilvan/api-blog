@@ -27,6 +27,8 @@ API REST de blog com autenticação por token de sessão e gestão de posts, esc
 | Upload / imagens | Multer (multipart em memória) + Sharp (redimensiona e converte para WebP) |
 | E-mail | Nodemailer (SMTP); em dev/teste, Mailpit (SMTP falso via Docker Compose) |
 | Pagamento | Stripe Checkout (pagamento único) e webhook de `checkout.session.completed` |
+| Filas | BullMQ + Redis (Docker Compose); painel Bull Board |
+| CORS | `cors`, sem restrição de origem, para o frontend em outra porta |
 | Testes | Vitest + Supertest (integração com banco real) |
 
 ## Requisitos
@@ -228,14 +230,14 @@ Editar, apagar, trocar a imagem, curtir ou responder o post de outro usuário vi
 
 ```json
 {
-  "data": [ { "id": 12, "title": "...", "content": "...", "createdAt": "...", "author": { "id": 1, "name": "Maria" }, "likesCount": 0, "repliesCount": 0 } ],
+  "data": [ { "id": 12, "title": "...", "content": "...", "premium": false, "createdAt": "...", "author": { "id": 1, "name": "Maria" }, "likesCount": 0, "repliesCount": 0 } ],
   "meta": { "page": 2, "limit": 10, "total": 25, "totalPages": 3 }
 }
 ```
 
 ### Likes
 
-**`POST /api/posts/:id/likes`** curte o post com o usuário do token e **`DELETE /api/posts/:id/likes`** remove esse like. Nenhuma das duas tem corpo. Ambas respondem **200** com a contagem de likes do post após a operação. Post inexistente retorna **404**.
+**`POST /api/posts/:id/likes`** curte o post com o usuário do token e **`DELETE /api/posts/:id/likes`** remove esse like. Nenhuma das duas tem corpo. Ambas respondem **200** com a contagem de likes do post após a operação. Post inexistente, ou premium invisível para quem chama, retorna **404** antes de gravar ou apagar o like.
 
 ```bash
 curl -X POST http://localhost:3333/api/posts/1/likes \
@@ -252,7 +254,7 @@ curl -X POST http://localhost:3333/api/posts/1/likes \
 
 ### Replies
 
-**`POST /api/posts/:id/replies`** responde o post com o usuário do token. Recebe `content` (1 a 1000 caracteres, sem os espaços das pontas). Campos extras são rejeitados. Responde **201** com a reply criada. Post inexistente retorna **404**.
+**`POST /api/posts/:id/replies`** responde o post com o usuário do token. Recebe `content` (1 a 1000 caracteres, sem os espaços das pontas). Campos extras são rejeitados. Responde **201** com a reply criada. Post inexistente, ou premium invisível para quem responde, retorna **404** antes de criar a reply e o e-mail.
 
 ```bash
 curl -X POST http://localhost:3333/api/posts/1/replies \
@@ -422,28 +424,31 @@ O campo `details` só aparece em erros de validação.
 Cada requisição passa pelas mesmas camadas:
 
 ```
-Route → (ensureAuthenticated) → (upload Multer) → Controller → Use Case → Repository / Utils (interfaces)
-                                                       ↑                              ↑ implementam
-                                                  Zod (input)        Drizzle*Repository → PostgreSQL
-                                                                     BcryptPasswordHasher, CryptoTokenGenerator,
-                                                                     SharpImageProcessor, DiskFileStorage
+Route → (ensureAuthenticated | optionalAuthentication) → (upload Multer) → Controller → Use Case → Repository / Utils (interfaces)
+                                                                              ↑                              ↑ implementam
+                                                                         Zod (input)        Drizzle*Repository → PostgreSQL
+                                                                                            BcryptPasswordHasher, CryptoTokenGenerator,
+                                                                                            SharpImageProcessor, DiskFileStorage,
+                                                                                            StripeCheckoutGateway, StripeWebhookVerifier,
+                                                                                            BullMqEmailJobRepository → Redis
 ```
 
 Cada camada tem uma responsabilidade só (SRP):
 
 - **Controller:** cuida do HTTP. Valida `body`, `params` e `query` com Zod, chama o use case e **delega a montagem do corpo da resposta** aos mappers de DTO de saída.
 - **DTOs de saída:** descrevem o JSON da API em `src/dtos/`: `PostOutputDTO`, `PostDetailOutputDTO` e `PostListOutputDTO` (posts), `LikesOutputDTO` (likes), `ReplyOutputDTO` (replies), `AuthOutputDTO` (cadastro e login) e `MeOutputDTO` (usuário logado). Os mappers (`toPostOutputDTO`, `toPostDetailOutputDTO`, `toPostListOutputDTO`, `toLikesOutputDTO`, `toReplyOutputDTO`, `toAuthOutputDTO`, `toMeOutputDTO`) são funções puras que escolhem os campos expostos (o hash da senha nunca sai), convertem datas para ISO e montam o envelope `{ data, meta }` da listagem.
-- **Use cases:** cada operação é uma classe própria que implementa a interface `UseCase<Input, Output>`, com um único método `execute`. Posts: `ListPostsUseCase`, `GetPostUseCase`, `CreatePostUseCase`, `UpdatePostUseCase`, `UpdatePostImageUseCase` e `DeletePostUseCase`. Likes: `LikePostUseCase` e `UnlikePostUseCase`. Replies: `CreateReplyUseCase` e `DeleteReplyUseCase`. Auth: `RegisterUseCase`, `LoginUseCase` e `FindUserByTokenUseCase`. Usuário: `GetMeUseCase` e `UpdateAvatarUseCase`. Concentram as regras de negócio (posse do post e da reply, paginação, cadastro e login, erros 401/403/404/409), devolvem dados de domínio e não conhecem Express, ORM nem bibliotecas de criptografia.
-- **Repository:** é a interface de persistência que os use cases usam (`PostRepository`, `LikeRepository`, `ReplyRepository`, `UserRepository`). Inclui `EmailJobRepository`, que cria os jobs de e-mail; o adapter `BullMqEmailJobRepository` grava na fila do BullMQ.
-- **Adapter Drizzle:** implementa o repository com Drizzle (`DrizzlePostRepository`, `DrizzleLikeRepository`, `DrizzleReplyRepository`, `DrizzleUserRepository`). Detalhes do banco ficam só aqui, como os códigos de erro do Postgres `23505` (unicidade, e-mail duplicado) e `23503` (chave estrangeira, like ou reply em post inexistente) e o `ON CONFLICT DO NOTHING` que torna o like idempotente.
-- **Utils:** interfaces de funções auxiliares usadas pelos use cases (`PasswordHasher`, `TokenGenerator`, `ImageProcessor`, `FileStorage`, `Mailer`) e seus adapters (`BcryptPasswordHasher`, `CryptoTokenGenerator`, `SharpImageProcessor`, `DiskFileStorage`, `NodemailerMailer`). O conteúdo dos e-mails é montado por funções puras em `src/emails/`. O custo do bcrypt e o hash fictício que protege o login contra timing attack ficam no adapter, assim como as dimensões das imagens e a geração do nome do arquivo (UUID).
+- **Use cases:** cada operação é uma classe própria que implementa a interface `UseCase<Input, Output>`, com um único método `execute`. Posts: `ListPostsUseCase`, `GetPostUseCase`, `CreatePostUseCase`, `UpdatePostUseCase`, `UpdatePostImageUseCase` e `DeletePostUseCase`. Likes: `LikePostUseCase` e `UnlikePostUseCase`. Replies: `CreateReplyUseCase` e `DeleteReplyUseCase`. Auth: `RegisterUseCase`, `LoginUseCase` e `FindUserByTokenUseCase`. Usuário: `GetMeUseCase` e `UpdateAvatarUseCase`. Cobrança: `CreateCheckoutUseCase` e `HandleStripeWebhookUseCase`. Concentram as regras de negócio (posse do post e da reply, quem vê post premium, quem pode criar um, paginação, cadastro, login e a marca premium do webhook, erros 401/403/404/409), devolvem dados de domínio e não conhecem Express, ORM, Stripe nem bibliotecas de criptografia.
+- **Repository:** é a interface de persistência que os use cases usam (`PostRepository`, `LikeRepository`, `ReplyRepository`, `UserRepository`). `UserRepository.markPremium` grava o acesso de forma idempotente. Inclui `EmailJobRepository`, que cria os jobs de e-mail; o adapter `BullMqEmailJobRepository` grava na fila do BullMQ.
+- **Adapter Drizzle:** implementa o repository com Drizzle (`DrizzlePostRepository`, `DrizzleLikeRepository`, `DrizzleReplyRepository`, `DrizzleUserRepository`). Detalhes do banco ficam só aqui, como os códigos de erro do Postgres `23505` (unicidade, e-mail duplicado) e `23503` (chave estrangeira, like ou reply em post inexistente), o filtro de posts premium e o `ON CONFLICT DO NOTHING` que torna o like idempotente.
+- **Utils:** interfaces de funções auxiliares usadas pelos use cases (`PasswordHasher`, `TokenGenerator`, `ImageProcessor`, `FileStorage`, `Mailer`, `CheckoutGateway`, `WebhookVerifier`) e seus adapters (`BcryptPasswordHasher`, `CryptoTokenGenerator`, `SharpImageProcessor`, `DiskFileStorage`, `NodemailerMailer`, `StripeCheckoutGateway`, `StripeWebhookVerifier`). O conteúdo dos e-mails é montado por funções puras em `src/emails/`. O custo do bcrypt e o hash fictício que protege o login contra timing attack ficam no adapter, assim como as dimensões das imagens, a geração do nome do arquivo (UUID) e a chave, o price e o segredo do Stripe.
 - **Upload:** o Multer só aparece em `middlewares/upload.ts`, guarda o arquivo em memória e traduz seus erros para `AppError`. O controller entrega ao use case apenas o `Buffer`; o use case processa a imagem, grava no disco e só então atualiza o banco (apagando o arquivo novo se a escrita no banco falhar).
 - **Middlewares de autenticação:** `ensureAuthenticated` resolve o usuário a partir do token antes do controller e exige o token. `optionalAuthentication` (usado em `GET /api/posts` e `GET /api/posts/:id`) deixa a requisição seguir anônima sem o header, mas responde 401 se o header vier inválido. O booleano `premium` desse usuário decide se posts premium entram na leitura.
+- **Webhook Stripe:** `stripeRawBody` lê o corpo cru de `POST /api/webhook/stripe` antes do `express.json()`, porque a assinatura é dos bytes originais.
 - **Error handler:** converte `ZodError` e `AppError` no formato de erro padrão e esconde detalhes de erros inesperados.
 
 ### Inversão de dependência (DIP)
 
-Os use cases recebem repositories e utils pelo construtor e dependem só das interfaces, nunca do Drizzle, do bcrypt ou do `node:crypto`. O controller é o ponto de composição: instancia as implementações concretas uma única vez, no topo do módulo (fora dos handlers), e os handlers só enxergam a abstração `UseCase`:
+Os use cases recebem repositories e utils pelo construtor e dependem só das interfaces, nunca do Drizzle, do bcrypt, do Stripe ou do `node:crypto`. O controller é o ponto de composição: instancia as implementações concretas uma única vez, no topo do módulo (fora dos handlers), e os handlers só enxergam a abstração `UseCase`:
 
 ```ts
 // src/controllers/post.controller.ts
@@ -459,7 +464,11 @@ const getPost: UseCase<GetPostInput, PostDetailRecord> = new GetPostUseCase(
 export const getPostController: RequestHandler = async (req, res) => {
   const { id } = postIdParamsSchema.parse(req.params);
   const viewer = getOptionalUser(req);
-  const post = await getPost.execute({ postId: id, viewerId: viewer?.id ?? null });
+  const post = await getPost.execute({
+    postId: id,
+    viewerId: viewer?.id ?? null,
+    includePremium: viewer?.premium ?? false,
+  });
   res.status(200).json(toPostDetailOutputDTO(post));
 };
 ```
@@ -473,14 +482,14 @@ src/
 ├── env.ts               # validação das variáveis de ambiente
 ├── controllers/         # HTTP: entrada, status e chamada aos use cases
 ├── dtos/                # DTOs de saída + mappers (formato do JSON da API)
-├── use-cases/           # regras de negócio, um use case por operação (posts/, likes/, replies/, auth/, users/)
+├── use-cases/           # regras de negócio, um use case por operação (posts/, likes/, replies/, auth/, users/, billing/)
 ├── repositories/        # interfaces de persistência + adapters Drizzle
-├── utils/               # interfaces de hash, token, imagem, arquivos e e-mail + adapters
+├── utils/               # interfaces de hash, token, imagem, arquivos, e-mail, checkout e webhook + adapters
 ├── emails/              # montagem do conteúdo dos e-mails (funções puras)
 ├── queues/              # filas BullMQ: conexão Redis, fila e worker de e-mails
 ├── schemas/             # schemas Zod de entrada
 ├── routes/
-├── middlewares/         # autenticação, upload (Multer) e tratamento de erros
+├── middlewares/         # autenticação, upload (Multer), corpo cru do webhook e tratamento de erros
 ├── errors/              # AppError
 └── db/                  # conexão e schema do Drizzle
 drizzle/                 # migrations SQL
