@@ -53,6 +53,7 @@ describe('POST /api/auth/login', () => {
           name: registeredUser.name,
           email: registeredUser.email,
           avatarUrl: null,
+          premium: false,
         },
       });
     });

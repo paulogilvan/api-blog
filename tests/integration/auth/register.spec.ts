@@ -40,6 +40,7 @@ describe('POST /api/auth/register', () => {
           name: validUser.name,
           email: validUser.email,
           avatarUrl: null,
+          premium: false,
         },
       });
       expect(response.body.token.length).toBeGreaterThanOrEqual(32);
@@ -61,6 +62,7 @@ describe('POST /api/auth/register', () => {
       expect(user.password).not.toBe(validUser.password);
       expect(await bcrypt.compare(validUser.password, user.password)).toBe(true);
       expect(user.token).toBe(response.body.token);
+      expect(user.premium).toBe(false);
     });
 
     it('normalizes email to lowercase and trims name', async () => {

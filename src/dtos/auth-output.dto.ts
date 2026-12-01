@@ -4,7 +4,7 @@ import { toUploadUrl } from './upload-url.ts';
 /** Formato público da resposta de cadastro e login. */
 export type AuthOutputDTO = {
   token: string;
-  user: { id: number; name: string; email: string; avatarUrl: string | null };
+  user: { id: number; name: string; email: string; avatarUrl: string | null; premium: boolean };
 };
 
 // Escolhe os campos explicitamente, então dados internos do usuário
@@ -17,6 +17,7 @@ export function toAuthOutputDTO({ token, user }: AuthSession): AuthOutputDTO {
       name: user.name,
       email: user.email,
       avatarUrl: toUploadUrl(user.avatarPath),
+      premium: user.premium,
     },
   };
 }

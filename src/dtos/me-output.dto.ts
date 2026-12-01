@@ -7,6 +7,7 @@ export type MeOutputDTO = {
   name: string;
   email: string;
   avatarUrl: string | null;
+  premium: boolean;
   createdAt: string;
 };
 
@@ -17,6 +18,7 @@ export function toMeOutputDTO(user: UserProfileRecord): MeOutputDTO {
     name: user.name,
     email: user.email,
     avatarUrl: toUploadUrl(user.avatarPath),
+    premium: user.premium,
     createdAt: user.createdAt.toISOString(),
   };
 }

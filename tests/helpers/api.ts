@@ -5,7 +5,7 @@ export const defaultUser = { name: 'John Doe', email: 'john@example.com', passwo
 
 export type RegisteredUser = {
   token: string;
-  user: { id: number; name: string; email: string; avatarUrl: string | null };
+  user: { id: number; name: string; email: string; avatarUrl: string | null; premium: boolean };
 };
 
 export async function registerUser(app: Express, overrides: Partial<typeof defaultUser> = {}) {
@@ -19,6 +19,7 @@ export type CreatedPost = {
   id: number;
   title: string;
   content: string;
+  premium: boolean;
   createdAt: string;
   author: { id: number; name: string };
   likesCount: number;

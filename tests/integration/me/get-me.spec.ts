@@ -39,6 +39,7 @@ describe('GET /api/me', () => {
         name: user.name,
         email: user.email,
         avatarUrl: null,
+        premium: false,
         createdAt: expect.any(String),
       });
       expect(new Date(response.body.createdAt).toISOString()).toBe(response.body.createdAt);
@@ -70,6 +71,16 @@ describe('GET /api/me', () => {
       expect(response.body.id).toBe(user.id);
       expect(response.body.name).toBe('Second');
       expect(response.body.email).toBe('second@example.com');
+    });
+
+    it('returns premium true after the user is marked premium', async () => {
+      const { token, user } = await registerUser(app);
+      await db.update(users).set({ premium: true }).where(eq(users.id, user.id));
+
+      const response = await getMe(token);
+
+      expect(response.status).toBe(200);
+      expect(response.body.premium).toBe(true);
     });
 
     it('never exposes password, token or the internal avatar path', async () => {

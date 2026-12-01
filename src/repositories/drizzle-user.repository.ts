@@ -9,6 +9,7 @@ const userColumns = {
   name: users.name,
   email: users.email,
   avatarPath: users.avatarPath,
+  premium: users.premium,
 };
 
 /** Adapter Drizzle para o UserRepository. */
@@ -66,6 +67,17 @@ export class DrizzleUserRepository implements UserRepository {
 
   async updateToken(id: number, token: string) {
     await db.update(users).set({ token }).where(eq(users.id, id));
+  }
+
+  async markPremium(id: number) {
+    // `SET premium = true` de novo não desmarca: o Stripe reenvia o mesmo evento.
+    const [user] = await db
+      .update(users)
+      .set({ premium: true })
+      .where(eq(users.id, id))
+      .returning({ id: users.id });
+
+    return user !== undefined;
   }
 
   async updateAvatarPath(id: number, avatarPath: string) {

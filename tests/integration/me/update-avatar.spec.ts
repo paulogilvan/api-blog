@@ -67,9 +67,20 @@ describe('PUT /api/me/avatar', () => {
         name: user.name,
         email: user.email,
         avatarUrl: expect.stringMatching(AVATAR_URL),
+        premium: false,
         createdAt: expect.any(String),
       });
       expect(new Date(response.body.createdAt).toISOString()).toBe(response.body.createdAt);
+    });
+
+    it('returns premium true when the user is premium', async () => {
+      const { token, user } = await registerUser(app);
+      await db.update(users).set({ premium: true }).where(eq(users.id, user.id));
+
+      const response = await uploadAvatar(token, { buffer: await makeImage() });
+
+      expect(response.status).toBe(200);
+      expect(response.body.premium).toBe(true);
     });
 
     it('never exposes password or token', async () => {

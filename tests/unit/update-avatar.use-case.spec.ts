@@ -13,6 +13,7 @@ const profile: UserProfileRecord = {
   name: 'John Doe',
   email: 'john@example.com',
   avatarPath: 'avatars/new.webp',
+  premium: false,
   createdAt: new Date('2026-01-01T00:00:00.000Z'),
 };
 
