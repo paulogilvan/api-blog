@@ -1,18 +1,22 @@
 import type { RequestHandler } from 'express';
 import { env } from '../env.ts';
 import { AppError } from '../errors/app-error.ts';
+import { DrizzleUserRepository } from '../repositories/drizzle-user.repository.ts';
+import type { UserRepository } from '../repositories/user.repository.ts';
 import {
   HandleStripeWebhookUseCase,
   type HandleStripeWebhookInput,
-  type HandleStripeWebhookResult,
 } from '../use-cases/billing/handle-stripe-webhook.use-case.ts';
 import type { UseCase } from '../use-cases/use-case.ts';
 import { StripeWebhookVerifier } from '../utils/stripe-webhook-verifier.ts';
 import type { WebhookVerifier } from '../utils/webhook-verifier.ts';
 
 const webhookVerifier: WebhookVerifier = new StripeWebhookVerifier(env.STRIPE_WEBHOOK_SECRET);
-const handleStripeWebhook: UseCase<HandleStripeWebhookInput, HandleStripeWebhookResult> =
-  new HandleStripeWebhookUseCase(webhookVerifier);
+const userRepository: UserRepository = new DrizzleUserRepository();
+const handleStripeWebhook: UseCase<HandleStripeWebhookInput, void> = new HandleStripeWebhookUseCase(
+  webhookVerifier,
+  userRepository,
+);
 
 export const stripeWebhookController: RequestHandler = async (req, res) => {
   const signature = req.header('stripe-signature');
