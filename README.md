@@ -4,13 +4,13 @@ API REST de blog com autenticação por token de sessão e gestão de posts, esc
 
 - Cadastro e login retornam um **token de sessão**, que é persistido no banco.
 - Usuários autenticados podem **criar, editar e apagar apenas os próprios posts**.
-- A **listagem** (paginada) e a **consulta individual** de posts são públicas.
+- A **listagem** (paginada) e a **consulta individual** de posts públicos não exigem login. Posts **premium** só aparecem para usuário premium.
 - Usuários autenticados podem **curtir e descurtir** posts.
 - Usuários autenticados podem **responder** (reply) posts e **apagar apenas as próprias replies**.
 - O autor do post **recebe um e-mail** a cada nova reply de outra pessoa.
 - Usuários autenticados podem **consultar os próprios dados** (`GET /api/me`).
 - Usuários autenticados podem **iniciar a compra de acesso premium** (`POST /api/me/checkout`), que devolve a URL de um checkout do Stripe.
-- O Stripe avisa a API quando o pagamento termina (`POST /api/webhook/stripe`). Por enquanto a API só confere a assinatura e lê o `client_reference_id`.
+- O Stripe avisa a API quando o pagamento termina (`POST /api/webhook/stripe`). Um checkout concluído marca o usuário como **premium** (acesso que não expira neste escopo).
 - Usuários autenticados podem **enviar ou trocar o próprio avatar** (imagem redimensionada para 200×200 e salva em disco).
 - O dono de um post pode **enviar ou trocar a imagem do post** (reduzida para no máximo 720p e salva em disco).
 
@@ -114,8 +114,8 @@ Authorization: Bearer <token>
 |---|---|---|---|
 | `POST` | `/api/auth/register` | Não | Cadastra um usuário e retorna o token |
 | `POST` | `/api/auth/login` | Não | Autentica e retorna um novo token |
-| `GET` | `/api/posts` | Não | Lista os posts, paginados |
-| `GET` | `/api/posts/:id` | Opcional | Retorna um post com suas replies (e `likedByMe` se houver token) |
+| `GET` | `/api/posts` | Opcional | Lista os posts visíveis para quem consulta, paginados |
+| `GET` | `/api/posts/:id` | Opcional | Retorna um post visível, com replies (e `likedByMe` se houver token) |
 | `POST` | `/api/posts` | Sim | Cria um post |
 | `PUT` | `/api/posts/:id` | Sim | Atualiza parcialmente o próprio post |
 | `DELETE` | `/api/posts/:id` | Sim | Apaga o próprio post (e a imagem dele) |
@@ -127,7 +127,7 @@ Authorization: Bearer <token>
 | `GET` | `/api/me` | Sim | Retorna os dados do usuário logado |
 | `PUT` | `/api/me/avatar` | Sim | Envia ou troca o próprio avatar |
 | `POST` | `/api/me/checkout` | Sim | Cria um checkout Stripe e retorna a URL |
-| `POST` | `/api/webhook/stripe` | Não | Recebe `checkout.session.completed` e confere a assinatura |
+| `POST` | `/api/webhook/stripe` | Não | Marca o usuário como premium quando o checkout é concluído |
 | `GET` | `/api/health` | Não | Status da API e do banco |
 
 ### Autenticação
@@ -145,12 +145,13 @@ curl -X POST http://localhost:3333/api/auth/register \
 ```json
 {
   "token": "3f9c...e1a0",
-  "user": { "id": 1, "name": "Maria", "email": "maria@example.com", "avatarUrl": null }
+  "user": { "id": 1, "name": "Maria", "email": "maria@example.com", "avatarUrl": null, "premium": false }
 }
 ```
 
 - O e-mail é normalizado (sem espaços nas pontas e em minúsculas).
 - `avatarUrl` vem `null` no cadastro; no login, traz o avatar atual do usuário (ou `null`).
+- `premium` nasce `false`. Passa a `true` quando o webhook de checkout concluído é processado.
 - Cada login gera um novo token e invalida o anterior.
 - O login responde com a mesma mensagem genérica, seja o e-mail inexistente ou a senha errada.
 
@@ -163,6 +164,7 @@ A listagem e as respostas de criação e edição usam o formato abaixo. O autor
   "id": 1,
   "title": "Meu primeiro post",
   "content": "Olá, mundo!",
+  "premium": false,
   "imageUrl": "/uploads/posts/7d1c9e4b-2a3f-4b8c-9d0e-5f6a7b8c9d0e.webp",
   "createdAt": "2026-08-07T21:00:00.000Z",
   "author": { "id": 1, "name": "Maria" },
@@ -180,6 +182,7 @@ A listagem e as respostas de criação e edição usam o formato abaixo. O autor
   "id": 1,
   "title": "Meu primeiro post",
   "content": "Olá, mundo!",
+  "premium": false,
   "imageUrl": null,
   "createdAt": "2026-08-07T21:00:00.000Z",
   "author": { "id": 1, "name": "Maria" },
@@ -198,13 +201,15 @@ A listagem e as respostas de criação e edição usam o formato abaixo. O autor
 ```
 
 - `replies` vem **sem paginação**, da mais antiga para a mais nova (`createdAt` crescente, com `id` como desempate), e é `[]` quando o post não tem respostas. A listagem traz só o `repliesCount`, nunca a lista.
-- `likedByMe` diz se o usuário do token curtiu o post. A rota é pública com autenticação opcional:
+- `likedByMe` diz se o usuário do token curtiu o post. A listagem e a consulta usam autenticação opcional:
 
-  - Sem o header `Authorization`, `likedByMe` vem `false`.
-  - Com um token válido, `likedByMe` reflete o like desse usuário.
-  - Com o header presente, mas malformado ou com token inválido, responde **401** (não cai em silêncio para anônimo).
+  - Sem o header `Authorization`, a pessoa vê só posts públicos e `likedByMe` vem `false`.
+  - Com um token válido de usuário não premium, o mesmo: só posts públicos. `likedByMe` reflete o like desse usuário.
+  - Com um token válido de usuário premium, a lista e a consulta incluem posts públicos e premium, na mesma ordem (`createdAt` decrescente, `id` como desempate).
+  - Com o header presente, mas malformado ou com token inválido, responde **401** (não cai em silêncio para anônimo). Inclusive na listagem.
+- `meta.total` e `meta.totalPages` contam só o que aquele consultante pode ver. Um post premium que a pessoa não pode ver responde **404** `Post not found` — o mesmo de um id inexistente.
 
-**`POST /api/posts`** recebe `title` (1 a 200 caracteres) e `content` (pelo menos 1 caractere). Os dois campos têm os espaços das pontas removidos. O autor vem do token. Responde **201**.
+**`POST /api/posts`** recebe `title` (1 a 200 caracteres), `content` (pelo menos 1 caractere) e `premium` opcional (`true` ou `false`, padrão `false`). `title` e `content` têm os espaços das pontas removidos. O autor vem do token. Responde **201**. Só usuário premium pode criar com `premium: true`; os demais recebem **403** `Only premium users can create premium posts`. Omitir o campo ou enviar `false` cria post público.
 
 ```bash
 curl -X POST http://localhost:3333/api/posts \
@@ -213,11 +218,11 @@ curl -X POST http://localhost:3333/api/posts \
   -d '{"title":"Meu primeiro post","content":"Olá, mundo!"}'
 ```
 
-**`PUT /api/posts/:id`** aceita só `title`, só `content` ou os dois. É obrigatório enviar pelo menos um, e campos extras são rejeitados. Responde **200**.
+**`PUT /api/posts/:id`** aceita só `title`, só `content` ou os dois. É obrigatório enviar pelo menos um, e campos extras são rejeitados — inclusive `premium`, que não muda depois da criação. Responde **200**.
 
 **`DELETE /api/posts/:id`** apaga o post de vez. Responde **204**, sem corpo.
 
-Editar ou apagar o post de outro usuário retorna **403**. Um post inexistente retorna **404**.
+Editar, apagar, trocar a imagem, curtir ou responder o post de outro usuário visível retorna **403** na edição, exclusão e troca de imagem. Like e reply em post visível seguem as regras abaixo. Um post inexistente, ou premium invisível para quem faz a ação, retorna **404**.
 
 **`GET /api/posts?page=2`** lista os posts do mais novo para o mais antigo, com 10 por página. Sem o parâmetro `page`, vale a página 1. Uma página além da última retorna `data: []`, não 404.
 
@@ -312,11 +317,13 @@ curl http://localhost:3333/api/me -H "Authorization: Bearer $TOKEN"
   "name": "Maria",
   "email": "maria@example.com",
   "avatarUrl": null,
+  "premium": false,
   "createdAt": "2026-08-07T21:00:00.000Z"
 }
 ```
 
 - `avatarUrl` vem `null` enquanto o usuário não enviar um avatar.
+- `premium` reflete o acesso concedido pelo webhook. A URL de sucesso do Stripe não confirma o pagamento: se o webhook ainda não chegou, `premium` continua `false`.
 - Hash de senha e token nunca aparecem na resposta.
 - Sem token, com token inválido ou com token substituído por um novo login, responde **401**.
 
@@ -336,6 +343,7 @@ curl -X PUT http://localhost:3333/api/me/avatar \
   "name": "Maria",
   "email": "maria@example.com",
   "avatarUrl": "/uploads/avatars/0f8e2c1a-6b3d-4e5f-9a7b-1c2d3e4f5a6b.webp",
+  "premium": false,
   "createdAt": "2026-08-07T21:00:00.000Z"
 }
 ```
@@ -369,7 +377,9 @@ curl -X POST http://localhost:3333/api/me/checkout \
 
 **`POST /api/webhook/stripe`** recebe o evento `checkout.session.completed`. A rota é pública: o Stripe não manda token. Quem garante a origem é o header `Stripe-Signature`, conferido com `STRIPE_WEBHOOK_SECRET` sobre o corpo **cru** (os mesmos bytes que o Stripe assinou).
 
-Se a assinatura fecha e a sessão tem `client_reference_id`, a API responde **200** com o texto `OK`. Esse id ainda não é gravado e não volta na resposta: o usuário não vira premium.
+Se a assinatura fecha e o `client_reference_id` é o id de um usuário, a API marca esse usuário como premium e responde **200** com o texto `OK`. O id e o estado premium não voltam na resposta. Repetir o evento mantém o usuário premium. Um id numérico que não existe também responde **200**, sem marcar ninguém. Um segundo checkout de quem já é premium não é recusado: o webhook só garante que a marca permanece.
+
+O acesso começa quando o webhook é processado, não quando o Stripe redireciona para a URL de sucesso.
 
 Qualquer falha responde **400** `VALIDATION_ERROR`:
 
@@ -378,6 +388,7 @@ Qualquer falha responde **400** `VALIDATION_ERROR`:
 - `Invalid webhook payload` — corpo ausente, grande demais, que não é JSON, ou que não chegou cru
 - `Unexpected Stripe event` — evento diferente de `checkout.session.completed`
 - `Missing client reference` — sessão concluída sem `client_reference_id`
+- `Invalid client reference` — o id não é um inteiro positivo de usuário (`0`, `01`, texto, acima do limite do integer)
 
 Os parâmetros `id`, `replyId` e `page` aceitam apenas inteiros decimais positivos (`1`, `2`, `42`). Valores como `0`, `-1`, `01`, `1.5` ou `0x10` retornam 400.
 
@@ -399,8 +410,8 @@ Todas as respostas de erro usam o mesmo formato:
 |---|---|---|
 | 400 | `VALIDATION_ERROR` | Body, parâmetro ou query inválido, JSON malformado ou upload inválido |
 | 401 | `UNAUTHORIZED` | Token ausente ou inválido, ou credenciais incorretas |
-| 403 | `FORBIDDEN` | Tentativa de editar ou apagar o post de outro usuário |
-| 404 | `NOT_FOUND` | Post ou rota inexistente |
+| 403 | `FORBIDDEN` | Editar, apagar ou trocar a imagem do post de outro usuário visível, apagar reply alheia, ou criar post premium sem ser premium |
+| 404 | `NOT_FOUND` | Post inexistente ou premium invisível para quem consulta, reply inexistente ou rota inexistente |
 | 409 | `CONFLICT` | E-mail já cadastrado |
 | 500 | `INTERNAL_ERROR` | Erro inesperado |
 
@@ -427,7 +438,7 @@ Cada camada tem uma responsabilidade só (SRP):
 - **Adapter Drizzle:** implementa o repository com Drizzle (`DrizzlePostRepository`, `DrizzleLikeRepository`, `DrizzleReplyRepository`, `DrizzleUserRepository`). Detalhes do banco ficam só aqui, como os códigos de erro do Postgres `23505` (unicidade, e-mail duplicado) e `23503` (chave estrangeira, like ou reply em post inexistente) e o `ON CONFLICT DO NOTHING` que torna o like idempotente.
 - **Utils:** interfaces de funções auxiliares usadas pelos use cases (`PasswordHasher`, `TokenGenerator`, `ImageProcessor`, `FileStorage`, `Mailer`) e seus adapters (`BcryptPasswordHasher`, `CryptoTokenGenerator`, `SharpImageProcessor`, `DiskFileStorage`, `NodemailerMailer`). O conteúdo dos e-mails é montado por funções puras em `src/emails/`. O custo do bcrypt e o hash fictício que protege o login contra timing attack ficam no adapter, assim como as dimensões das imagens e a geração do nome do arquivo (UUID).
 - **Upload:** o Multer só aparece em `middlewares/upload.ts`, guarda o arquivo em memória e traduz seus erros para `AppError`. O controller entrega ao use case apenas o `Buffer`; o use case processa a imagem, grava no disco e só então atualiza o banco (apagando o arquivo novo se a escrita no banco falhar).
-- **Middlewares de autenticação:** `ensureAuthenticated` resolve o usuário a partir do token antes do controller e exige o token. `optionalAuthentication` (usado em `GET /api/posts/:id`) deixa a requisição seguir anônima sem o header, mas responde 401 se o header vier inválido.
+- **Middlewares de autenticação:** `ensureAuthenticated` resolve o usuário a partir do token antes do controller e exige o token. `optionalAuthentication` (usado em `GET /api/posts` e `GET /api/posts/:id`) deixa a requisição seguir anônima sem o header, mas responde 401 se o header vier inválido. O booleano `premium` desse usuário decide se posts premium entram na leitura.
 - **Error handler:** converte `ZodError` e `AppError` no formato de erro padrão e esconde detalhes de erros inesperados.
 
 ### Inversão de dependência (DIP)

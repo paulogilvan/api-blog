@@ -9,13 +9,13 @@ API REST de blog em **TypeScript + Express 5 + Drizzle ORM + PostgreSQL 17**.
 
 - Usuários se cadastram/logam e recebem um **token de sessão opaco** (64 chars hex), salvo na coluna `users.token`. Cada login gera um novo token e invalida o anterior (um token por usuário).
 - Rotas protegidas usam `Authorization: Bearer <token>`.
-- Posts: listagem paginada e consulta por id são **públicas**; criar/editar/apagar exige auth, e só o dono edita/apaga.
+- Posts: listagem paginada e consulta por id são **públicas para posts públicos** (autenticação opcional). Posts `premium` só entram para usuário premium. Criar/editar/apagar exige auth, e só o dono edita/apaga. Só usuário premium cria post com `premium: true`.
 - Likes: usuário autenticado curte/descurte posts; a contagem é pública.
 - Replies: usuário autenticado responde posts e só o autor da reply a apaga; as replies são públicas e aparecem no post individual.
 - Imagens: foto do post e avatar do usuário, enviados via `multipart/form-data`, processados com **Sharp** e gravados em disco; o banco guarda só o caminho relativo. Ver [Uploads de imagem](#uploads-de-imagem-foto-do-post-e-avatar).
 - Notificação por e-mail: o autor do post recebe um e-mail quando alguém responde ao post dele. O use case só cria um job na fila **BullMQ** (Redis); o worker envia via **Nodemailer**; em dev/teste o SMTP é o **Mailpit**. Ver [E-mail](#e-mail-notificação-de-nova-reply).
-- Checkout: `POST /api/me/checkout` abre uma sessão de Checkout do Stripe (pagamento único) e devolve só a URL. `POST /api/webhook/stripe` confere a assinatura de `checkout.session.completed` e lê o `client_reference_id`. Ainda **não** há coluna de premium nem posts premium. Ver [Checkout Stripe](#checkout-stripe).
-- Escopo fechado em **auth + posts + likes + replies + imagens + e-mail de nova reply + checkout Stripe + webhook de checkout concluído** (sem logout, perfil além de `GET /me`, do avatar e do checkout, troca de senha, admin, thread de replies, like em reply, paginação ou edição de replies, nem outros e-mails, nem gravar premium — ver `docs/api.md`).
+- Checkout: `POST /api/me/checkout` abre uma sessão de Checkout do Stripe (pagamento único) e devolve só a URL. `POST /api/webhook/stripe` confere a assinatura de `checkout.session.completed` e marca o usuário do `client_reference_id` como premium. Ver [Checkout Stripe](#checkout-stripe).
+- Escopo fechado em **auth + posts + likes + replies + imagens + e-mail de nova reply + checkout Stripe + usuário e post premium** (sem logout, perfil além de `GET /me`, do avatar e do checkout, troca de senha, admin, thread de replies, like em reply, paginação ou edição de replies, nem outros e-mails, nem expirar/revogar premium — ver `docs/api.md`).
 
 Idioma: código (identificadores, mensagens de erro da API) e mensagens de commit em **inglês**; comentários e docs em **português**.
 
@@ -92,8 +92,8 @@ Route → [ensureAuthenticated] → [upload (Multer)] → Controller → Use Cas
 
 ## Banco de dados
 
-- `users`: `id` (identity), `name` varchar(100), `email` varchar(255) **unique**, `password` (hash bcrypt), `token` varchar(64) unique nullable, `created_at` timestamptz.
-- `posts`: `id`, `title` varchar(200), `content` text, `created_at`, `author_id` → `users.id` **on delete cascade**; índices em `author_id` e `created_at`.
+- `users`: `id` (identity), `name` varchar(100), `email` varchar(255) **unique**, `password` (hash bcrypt), `token` varchar(64) unique nullable, `premium` boolean **not null default false**, `created_at` timestamptz.
+- `posts`: `id`, `title` varchar(200), `content` text, `premium` boolean **not null default false** (só na criação), `created_at`, `author_id` → `users.id` **on delete cascade**; índices em `author_id` e `created_at`.
 - `post_likes`: `post_id`, `user_id`, `created_at`; **PK composta** (`post_id`, `user_id`) = 1 like por usuário por post; FKs com cascade para `posts` e `users`; índice em `user_id`.
 - `replies`: `id`, `content` varchar(1000), `created_at`, `post_id`, `author_id`; FKs com cascade; índices em (`post_id`, `created_at`, `id`) e `author_id`.
 - Imagens: `posts.image_path` e `users.avatar_path`, varchar(255) **nullable**, com o caminho **relativo a `UPLOAD_DIR`** (ex.: `posts/3f9a…c1.webp`). Nunca guardar caminho absoluto, URL nem o binário no banco.
@@ -112,19 +112,19 @@ Route → [ensureAuthenticated] → [upload (Multer)] → Controller → Use Cas
   - Token: `randomBytes(32).toString('hex')`. O middleware rejeita sem ir ao banco qualquer header fora de `^Bearer [a-f0-9]{64}$` (case-insensitive, normalizado para minúsculas).
   - Registro checa `existsByEmail` e também trata a corrida via violação de unicidade → 409.
 - **Posts**:
-  - Posse verificada por `ensurePostOwnership` (`use-cases/posts/post-ownership.ts`): 404 se não existe, 403 se não é dono. Update/delete tratam o post sumir entre a checagem e a escrita (404).
-  - `PUT` é update parcial com `strictObject` (campos extras → 400) e exige `title` ou `content`.
+  - Posse verificada por `ensurePostOwnership` (`use-cases/posts/post-ownership.ts`): 404 se não existe **ou se o post premium é invisível para aquele usuário**, 403 se é visível e não é dono. Update/delete tratam o post sumir entre a checagem e a escrita (404). `ensurePostVisible` faz o mesmo 404 antes de like, unlike e reply.
+  - `premium` do post é booleano opcional na criação (default `false`). Só usuário premium envia `true` (senão 403). `PUT` é update parcial com `strictObject` (campos extras, inclusive `premium`, → 400) e exige `title` ou `content`. A marca não muda depois de criada.
   - `title`/`content` sofrem trim. `title` 1..200, `content` ≥ 1.
   - `id` e `page` aceitam só `^[1-9]\d*$` e ≤ 2147483647 (int do Postgres). `0`, `01`, `1.5`, `0x10` → 400.
   - Listagem: 10 por página (`POSTS_PER_PAGE`), ordem `created_at DESC, id DESC`; página e `count` lidos na mesma transação `repeatable read`. Página além da última → `data: []`, não 404. Resposta `{ data, meta: { page, limit, total, totalPages } }`.
   - Autor exposto só como `{ id, name }`.
-  - Formatos: `PostSummary` (listagem, criação, edição, troca de imagem) com `imageUrl` (ou `null`), `likesCount` e `repliesCount`, calculados por subconsultas correlacionadas no `DrizzlePostRepository`; `PostDetail` (`GET /:id`) acrescenta `likedByMe` e `replies`.
-  - `GET /posts/:id` usa `optionalAuthentication`: sem header → anônimo (`likedByMe: false`); header presente e inválido → 401. A listagem ignora o header.
+  - Formatos: `PostSummary` (listagem, criação, edição, troca de imagem) com `premium`, `imageUrl` (ou `null`), `likesCount` e `repliesCount`, calculados por subconsultas correlacionadas no `DrizzlePostRepository`; `PostDetail` (`GET /:id`) acrescenta `likedByMe` e `replies`. Cadastro, login, `GET /me` e `PUT /me/avatar` expõem `premium` do usuário.
+  - `GET /posts` e `GET /posts/:id` usam `optionalAuthentication`: sem header → anônimo (só posts públicos, `likedByMe: false`); token válido não premium → só públicos; token válido premium → públicos e premium na mesma ordem; header presente e inválido → 401. `meta.total` conta só o que o consultante pode ver.
 - **Likes** (`POST`/`DELETE /posts/:id/likes`):
   - Idempotentes: like repetido usa `ON CONFLICT DO NOTHING`; unlike sem like não é erro. Ambos respondem `200 { likes }`.
-  - Post inexistente → 404 (no like, via FK `23503`; no unlike, checagem só quando nada foi apagado).
+  - Post inexistente ou premium invisível para o usuário → 404, **antes** de gravar ou apagar o like (no like, a FK `23503` ainda cobre o post sumir entre a checagem e o insert; no unlike, a checagem de existência só roda quando nada foi apagado).
 - **Replies**:
-  - `POST /posts/:id/replies`: `content` trim, 1..1000, `strictObject`; 201 com `{ id, content, createdAt, author }`; post inexistente → 404 via FK.
+  - `POST /posts/:id/replies`: `content` trim, 1..1000, `strictObject`; 201 com `{ id, content, createdAt, author }`; post inexistente ou premium invisível → 404 **antes** de criar a reply e o e-mail (a FK ainda cobre o post sumir no meio).
   - `DELETE /posts/:id/replies/:replyId`: só o autor da reply (403 até para o dono do post, mensagem `You can only delete your own replies`). Reply é buscada **dentro do post da URL**: inexistente ou de outro post → 404 `Reply not found`, antes da checagem de posse.
   - No `GET /posts/:id`, `replies` vem completa, sem paginação, em `created_at ASC, id ASC`; `repliesCount` é `replies.length` para não divergir da lista.
 - **Health**: `GET /api/health` faz `select 1`; 200 `{status:'ok',database:'up'}` ou 503.
@@ -182,7 +182,7 @@ Implementado: `Mailer` + `NodemailerMailer` (`src/utils/`), `buildNewReplyEmail`
   - `MAILPIT_API_URL` existe só no `.env.test` e é usada só pelo helper de testes (a app nunca fala com a API do Mailpit, só com o SMTP).
 - Interface `Mailer` (`src/utils/mailer.ts`): `send({ to, subject, text, html }): Promise<void>`. Adapter `NodemailerMailer` cria **um** transporter no ponto de composição a partir de `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM` (+ `SMTP_USER`/`SMTP_PASS` opcionais). Nenhum outro arquivo importa `nodemailer`.
 - `CreateReplyUseCase` recebe `EmailJobRepository` pelo construtor e **nunca** importa BullMQ nem `Mailer`. Fluxo:
-  1. Persistir a reply.
+  1. Garantir que o post é visível para quem responde (senão 404, sem reply e sem job). Persistir a reply.
   2. Buscar destinatário com `PostRepository.findWithAuthorContact` (`{ email, name }` do autor do post; o e-mail é usado só aqui e **nunca** sai nos DTOs).
   3. **Não criar job se o autor da reply for o próprio dono do post.**
   4. `createNewReplyEmailJob(payload)` dentro de `try/catch`: **falha da fila nunca falha a requisição** (a reply já foi criada → 201). O log leva só `postId`, `replyId` e o `code`/`name` do erro (`errorCode` de `src/errors/error-code.ts`), nunca `error.message`.
@@ -205,11 +205,14 @@ Webhook: `WebhookVerifier` (`src/utils/webhook-verifier.ts`) + `StripeWebhookVer
 - `CreateCheckoutUseCase` recebe o gateway pelo construtor e **nunca** importa o SDK. Manda `String(userId)` e o e-mail já carregado pelo `ensureAuthenticated` (`UserRecord`). Não há query extra.
 - O adapter chama `checkout.sessions.create` com `mode: 'payment'`, `line_items: [{ price, quantity: 1 }]`, `success_url`, `cancel_url`, `client_reference_id` e `customer_email`. Timeout do client: 10 s, sem retry (`maxNetworkRetries: 0`).
 - URL ausente ou erro do SDK: log só com `type`/`code`/`statusCode` (nunca `error.message`, `raw` ou o e-mail) e `AppError('INTERNAL_ERROR', 'Internal server error')`. O `errorHandler` devolve 500 genérico; o objeto cru do SDK não pode chegar lá, porque pode carregar o e-mail do request.
-- Webhook: `express.raw` em `app.ts` **antes** do `express.json()`, só em `/api/webhook/stripe` (`stripe-raw-body.ts` traduz erro do parser para `VALIDATION_ERROR`, senão o corpo iria ao log). O use case só chama `verifyCompletedCheckout(rawBody, signature)`. O adapter usa `stripe.webhooks.constructEvent` com `STRIPE_WEBHOOK_SECRET`.
-  - Evento `checkout.session.completed` com `client_reference_id` não vazio → **200** (`OK`). O id não volta na resposta e ainda não é gravado.
+- Webhook: `express.raw` em `app.ts` **antes** do `express.json()`, só em `/api/webhook/stripe` (`stripe-raw-body.ts` traduz erro do parser para `VALIDATION_ERROR`, senão o corpo iria ao log). O use case chama `verifyCompletedCheckout(rawBody, signature)` e, se o `client_reference_id` for um id de usuário (`^[1-9]\d*$` e ≤ int do Postgres), `UserRepository.markPremium`. O adapter usa `stripe.webhooks.constructEvent` com `STRIPE_WEBHOOK_SECRET`.
+  - Evento `checkout.session.completed` com id de usuário existente → **200** (`OK`) e `users.premium = true`. Idempotente. O id e o estado premium não voltam na resposta.
+  - Id numérico de usuário que não existe → **200** e ninguém é marcado (erro faria o Stripe reenviar).
+  - Id vazio continua **400** no verifier (`Missing client reference`). Id que não é inteiro positivo de usuário (`01`, `0`, texto, acima do int) → **400** `Invalid client reference`, antes de gravar.
   - Sem header, assinatura inválida, corpo alterado, JSON inválido, outro tipo de evento ou sessão sem `client_reference_id` → **400** `VALIDATION_ERROR`.
   - Falha do `constructEvent`: log só com `code` (`errorCode`), nunca `error.message` nem o payload — a mensagem do SDK cita o sufixo do segredo e o erro carrega o corpo (e-mail).
-- Fora deste fluxo: gravar o usuário como premium e posts premium.
+- `premium` do usuário sai em cadastro, login, `GET /me` e `PUT /me/avatar` (nasce `false`). O checkout em si não muda: quem já é premium ainda recebe a URL.
+- Fora deste fluxo: expirar ou revogar premium, recusar checkout de quem já é premium, mudar a marca de um post, prévia de post premium e proteger `GET /uploads`.
 
 ## Testes
 
