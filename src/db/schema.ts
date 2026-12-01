@@ -1,4 +1,5 @@
 import {
+  boolean,
   index,
   integer,
   pgTable,
@@ -16,6 +17,8 @@ export const users = pgTable('users', {
   token: varchar({ length: 64 }).unique(),
   // Caminho relativo a UPLOAD_DIR (ex.: `avatars/<hex>.webp`); a URL pública é montada no DTO.
   avatarPath: varchar('avatar_path', { length: 255 }),
+  // Pagamento único via webhook. Não expira e não é revogado neste escopo.
+  premium: boolean().notNull().default(false),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -27,6 +30,8 @@ export const posts = pgTable(
     content: text().notNull(),
     // Caminho relativo a UPLOAD_DIR (ex.: `posts/<hex>.webp`); a URL pública é montada no DTO.
     imagePath: varchar('image_path', { length: 255 }),
+    // Definido só na criação. Quem não pode ver o post não o recebe na leitura (não é 403).
+    premium: boolean().notNull().default(false),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     authorId: integer('author_id')
       .notNull()
